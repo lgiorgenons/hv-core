@@ -1,0 +1,172 @@
+#include "vmexit.hpp"
+#include "hypercall/hypercall.hpp"
+#include "first/first.hpp"
+#include "../vcpu/vcpu.hpp"
+#include "../arch/current.hpp"
+#include "../slat/violation/violation.hpp"
+#include "../intr/nmi.hpp"
+#include <boot_info.hpp>
+#include <crt.hpp>
+#include <intrin.h>
+
+using handler_fn = std::uint64_t(*)(std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t);
+
+namespace
+{
+	handler_fn orig_handler = nullptr;
+
+	// ---- TSC compensation ------------------------------------------------
+	// every VM-exit adds ~1000-5000 cycles visible via rdtsc.
+	// anti-cheats measure this with rdtsc-cpuid-rdtsc.
+	// we subtract exit cost from TSC_OFFSET so the guest never sees the gap.
+
+#if defined(ARCH_INTEL)
+	inline constexpr std::uint64_t VMCS_TSC_OFFSET_FULL = 0x2010;
+
+	std::int64_t read_tsc_offset()
+	{
+		std::uint64_t val = 0;
+		__vmx_vmread(VMCS_TSC_OFFSET_FULL, &val);
+		return static_cast<std::int64_t>(val);
+	}
+
+	void write_tsc_offset(std::int64_t val)
+	{
+		__vmx_vmwrite(VMCS_TSC_OFFSET_FULL, static_cast<std::uint64_t>(val));
+	}
+#elif defined(ARCH_AMD)
+	inline constexpr std::size_t VMCB_TSC_OFFSET_OFF = 0x50;
+
+	std::int64_t read_tsc_offset()
+	{
+		auto* cb = amd::vmcb();
+		return *reinterpret_cast<std::int64_t*>(
+			reinterpret_cast<std::uint8_t*>(&cb->control) + VMCB_TSC_OFFSET_OFF);
+	}
+
+	void write_tsc_offset(std::int64_t val)
+	{
+		auto* cb = amd::vmcb();
+		*reinterpret_cast<std::int64_t*>(
+			reinterpret_cast<std::uint8_t*>(&cb->control) + VMCB_TSC_OFFSET_OFF) = val;
+	}
+#endif
+
+	// ---- CPUID leaf hiding -----------------------------------------------
+	// clears hypervisor-present bit and zeroes the hypervisor vendor range
+	// so static checks (EAC, BE) see a clean CPU.
+	void mask_cpuid_leaves(guest_regs& regs, std::uint64_t requested_leaf)
+	{
+		if (requested_leaf == 0x1)
+		{
+			regs.rcx &= ~(1ull << 31);
+		}
+
+		if (requested_leaf >= 0x40000000 && requested_leaf <= 0x400000FF)
+		{
+			regs.rax = 0;
+			regs.rbx = 0;
+			regs.rcx = 0;
+			regs.rdx = 0;
+		}
+	}
+
+	// MSRs that reveal VMX is active — return safe values instead of real ones
+	bool handle_rdmsr(guest_regs& regs, std::uint64_t a1, std::uint64_t a2) noexcept
+	{
+		regs = arch::guest_regs(a1, a2);
+		const std::uint32_t msr_id = static_cast<std::uint32_t>(regs.rcx);
+
+		switch (msr_id)
+		{
+		case 0x3A:   // IA32_FEATURE_CONTROL — bit 2 = VMX outside SMX
+			regs.rax = 0x1;  // lock bit set, VMX bits cleared
+			regs.rdx = 0;
+			return true;
+
+		case 0x480:  // IA32_VMX_BASIC
+		case 0x481:  // IA32_VMX_PINBASED_CTLS
+		case 0x482:  // IA32_VMX_PROCBASED_CTLS
+		case 0x483:  // IA32_VMX_EXIT_CTLS
+		case 0x484:  // IA32_VMX_ENTRY_CTLS
+		case 0x485:  // IA32_VMX_MISC
+		case 0x486:  // IA32_VMX_CR0_FIXED0
+		case 0x487:  // IA32_VMX_CR0_FIXED1
+		case 0x488:  // IA32_VMX_CR4_FIXED0
+		case 0x489:  // IA32_VMX_CR4_FIXED1
+		case 0x48A:  // IA32_VMX_VMCS_ENUM
+		case 0x48B:  // IA32_VMX_PROCBASED_CTLS2
+		case 0x48C:  // IA32_VMX_EPT_VPID_CAP
+		case 0x48D:  // IA32_VMX_TRUE_PINBASED_CTLS
+		case 0x48E:  // IA32_VMX_TRUE_PROCBASED_CTLS
+		case 0x48F:  // IA32_VMX_TRUE_EXIT_CTLS
+		case 0x490:  // IA32_VMX_TRUE_ENTRY_CTLS
+		case 0x491:  // IA32_VMX_VMFUNC
+			regs.rax = 0;
+			regs.rdx = 0;
+			return true;
+
+		default:
+			return false;
+		}
+	}
+
+	bool handle_vmexit(guest_regs& regs, std::uint64_t requested_leaf,
+	                   std::uint64_t a1, std::uint64_t a2) noexcept
+	{
+		switch (arch::exit_reason())
+		{
+		case exit_reason::cpuid:
+		{
+			const bool handled = hc::handle(regs);
+			if (!handled)
+			{
+				regs = arch::guest_regs(a1, a2);
+				mask_cpuid_leaves(regs, requested_leaf);
+				return true;
+			}
+			return handled;
+		}
+		case exit_reason::rdmsr:
+			return handle_rdmsr(regs, a1, a2);
+		case exit_reason::slat_violation:
+			return slat::violation::handle();
+		case exit_reason::nmi:
+			intr::nmi::process();
+			break;
+		default:
+			break;
+		}
+
+		return false;
+	}
+}
+
+void vmexit::init(const boot_info& bi)
+{
+	orig_handler = reinterpret_cast<handler_fn>(bi.orig_vmexit_handler);
+}
+
+std::uint64_t vmexit::detour(const std::uint64_t a1, const std::uint64_t a2,
+                              const std::uint64_t a3, const std::uint64_t a4)
+{
+	const std::uint64_t entry_tsc = __rdtsc();
+
+	first::handle();
+	first::handle_non_bsp();
+
+	guest_regs regs = arch::guest_regs(a1, a2);
+	const std::uint64_t requested_leaf = regs.rax;
+
+	const auto ret = orig_handler(a1, a2, a3, a4);
+
+	if (handle_vmexit(regs, requested_leaf, a1, a2))
+		arch::set_guest_regs(a1, a2, regs);
+
+	// subtract this exit's cost from TSC_OFFSET
+	const std::uint64_t exit_tsc = __rdtsc();
+	const std::int64_t exit_cost = static_cast<std::int64_t>(exit_tsc - entry_tsc);
+	write_tsc_offset(read_tsc_offset() - exit_cost);
+
+	return ret;
+}
