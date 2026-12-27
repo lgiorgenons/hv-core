@@ -6,6 +6,7 @@
 #include "../../mem/mem.hpp"
 #include "../../slat/cr3/cr3.hpp"
 #include "../../slat/hook/hook.hpp"
+#include "../../spoof/secureboot_spoof.hpp"
 #include <hypercall.hpp>
 
 bool hc::handle(guest_regs& regs)
@@ -18,6 +19,7 @@ bool hc::handle(guest_regs& regs)
 	switch (i.type)
 	{
 	case type::test:
+		spoof::secureboot::hook();
 		regs.rax = 0x1337;
 
 		return true;

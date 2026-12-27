@@ -6,6 +6,7 @@
 #include "../slat/violation/violation.hpp"
 #include "../intr/nmi.hpp"
 #include "../spoof/hwid_spoof.hpp"
+#include "../spoof/secureboot_spoof.hpp"
 #include <boot_info.hpp>
 #include <hypercall.hpp>
 #include <crt.hpp>
@@ -211,6 +212,7 @@ void vmexit::init(const boot_info& bi)
 
 	spoof::init(bi);
 	spoof::hook_smbios();
+	spoof::secureboot::init(bi);
 }
 
 std::uint64_t vmexit::detour(const std::uint64_t a1, const std::uint64_t a2,
