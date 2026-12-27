@@ -17,8 +17,8 @@ namespace
 {
 	handler_fn orig_handler = nullptr;
 
-	// single-read flag — discovery leaf responds exactly once
-	bool key_consumed = false;
+	// single-read flag — discovery leaf responds exactly once (atomic for multi-vCPU safety)
+	volatile long key_consumed = 0;
 
 	// ---- TSC compensation ------------------------------------------------
 	// every VM-exit adds ~1000-5000 cycles visible via rdtsc.
@@ -128,13 +128,13 @@ namespace
 			{
 				regs = arch::guest_regs(a1, a2);
 				const std::uint32_t subleaf = static_cast<std::uint32_t>(regs.rcx);
-				if (subleaf == hc::discovery_subleaf && !key_consumed && hc::allowed_key != 0)
+				if (subleaf == hc::discovery_subleaf && hc::allowed_key != 0
+				&& _InterlockedCompareExchange(&key_consumed, 1, 0) == 0)
 				{
 					regs.rax = static_cast<std::uint64_t>(hc::allowed_key & 0xFFFFFFFF);
 					regs.rdx = static_cast<std::uint64_t>((hc::allowed_key >> 32) & 0xFFFF);
 					regs.rbx = 0x48565243; // "HVRC" magic confirmation
 					regs.rcx = 0;
-					key_consumed = true;
 				}
 				else
 				{
