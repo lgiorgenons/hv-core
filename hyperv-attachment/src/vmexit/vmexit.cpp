@@ -7,6 +7,7 @@
 #include "../intr/nmi.hpp"
 #include "../spoof/hwid_spoof.hpp"
 #include <boot_info.hpp>
+#include <hypercall.hpp>
 #include <crt.hpp>
 #include <intrin.h>
 
@@ -15,6 +16,9 @@ using handler_fn = std::uint64_t(*)(std::uint64_t, std::uint64_t, std::uint64_t,
 namespace
 {
 	handler_fn orig_handler = nullptr;
+
+	// single-read flag — discovery leaf responds exactly once
+	bool key_consumed = false;
 
 	// ---- TSC compensation ------------------------------------------------
 	// every VM-exit adds ~1000-5000 cycles visible via rdtsc.
@@ -119,6 +123,29 @@ namespace
 		{
 		case exit_reason::cpuid:
 		{
+			// discovery leaf — returns dynamic key once then self-destructs
+			if (static_cast<std::uint32_t>(requested_leaf) == hc::discovery_leaf)
+			{
+				regs = arch::guest_regs(a1, a2);
+				const std::uint32_t subleaf = static_cast<std::uint32_t>(regs.rcx);
+				if (subleaf == hc::discovery_subleaf && !key_consumed && hc::allowed_key != 0)
+				{
+					regs.rax = static_cast<std::uint64_t>(hc::allowed_key & 0xFFFFFFFF);
+					regs.rdx = static_cast<std::uint64_t>((hc::allowed_key >> 32) & 0xFFFF);
+					regs.rbx = 0x48565243; // "HVRC" magic confirmation
+					regs.rcx = 0;
+					key_consumed = true;
+				}
+				else
+				{
+					regs.rax = 0;
+					regs.rbx = 0;
+					regs.rcx = 0;
+					regs.rdx = 0;
+				}
+				return true;
+			}
+
 			const bool handled = hc::handle(regs);
 			if (!handled)
 			{
@@ -147,6 +174,14 @@ namespace
 void vmexit::init(const boot_info& bi)
 {
 	orig_handler = reinterpret_cast<handler_fn>(bi.orig_vmexit_handler);
+
+	// generate dynamic hypercall key — 48 bits from rdtsc xorshift
+	std::uint64_t seed = __rdtsc();
+	seed ^= seed << 13;
+	seed ^= seed >> 7;
+	seed ^= seed << 17;
+	hc::allowed_key = seed & 0xFFFFFFFFFFFF; // 48-bit key
+
 	spoof::init(bi);
 	spoof::hook_smbios();
 }
