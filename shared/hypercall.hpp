@@ -3,7 +3,12 @@
 
 namespace hc
 {
-	inline constexpr std::uint64_t allowed_key = 0x8A3B55C7927;
+	// discovery CPUID leaf — the cheat calls this once to retrieve the boot key
+	inline constexpr std::uint32_t discovery_leaf    = 0x4F4E5855;
+	inline constexpr std::uint32_t discovery_subleaf = 0xDE7EC7;
+
+	// dynamic key set at hypervisor init, consumed once then zeroed
+	inline std::uint64_t allowed_key = 0;
 
 	enum class type : std::uint64_t
 	{
