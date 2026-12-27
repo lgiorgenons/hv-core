@@ -72,6 +72,7 @@
     <ClCompile Include="src\vmexit\hypercall\hypercall.cpp" />
     <ClCompile Include="src\vmexit\first\first.cpp" />
     <ClCompile Include="src\vmexit\vmexit.cpp" />
+    <ClCompile Include="src\spoof\hwid_spoof.cpp" />
     <ClCompile Include="src\slat\cr3\cr3.cpp" />
     <ClCompile Include="src\slat\cr3\deep_copy.cpp" />
     <ClCompile Include="src\slat\cr3\split.cpp" />

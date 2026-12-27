@@ -1,0 +1,17 @@
+build/
+x64/
+Debug/
+Release/
+*.obj
+*.pdb
+*.exe
+*.dll
+*.efi
+*.lib
+*.log
+*.tlog/
+*.iobj
+*.ipdb
+.vs/
+vendor/visual-uefi/edk2/
+vendor/visual-uefi/openssl/

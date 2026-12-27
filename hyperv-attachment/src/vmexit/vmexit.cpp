@@ -5,6 +5,7 @@
 #include "../arch/current.hpp"
 #include "../slat/violation/violation.hpp"
 #include "../intr/nmi.hpp"
+#include "../spoof/hwid_spoof.hpp"
 #include <boot_info.hpp>
 #include <crt.hpp>
 #include <intrin.h>
@@ -122,7 +123,8 @@ namespace
 			if (!handled)
 			{
 				regs = arch::guest_regs(a1, a2);
-				mask_cpuid_leaves(regs, requested_leaf);
+				if (!spoof::handle_cpuid_spoof(regs, requested_leaf))
+					mask_cpuid_leaves(regs, requested_leaf);
 				return true;
 			}
 			return handled;
@@ -145,6 +147,8 @@ namespace
 void vmexit::init(const boot_info& bi)
 {
 	orig_handler = reinterpret_cast<handler_fn>(bi.orig_vmexit_handler);
+	spoof::init(bi);
+	spoof::hook_smbios();
 }
 
 std::uint64_t vmexit::detour(const std::uint64_t a1, const std::uint64_t a2,
