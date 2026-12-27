@@ -5,7 +5,9 @@
 #include "../mem/mem.hpp"
 #include "../mem/guest.hpp"
 #include "../mem/alloc/page.hpp"
-#include "../slat/hook/hook.hpp"
+#include "../slat/cr3/cr3.hpp"
+#include "../slat/cr3/split.hpp"
+#include "../slat/hook/cache.hpp"
 #include <boot_info.hpp>
 #include <crt.hpp>
 #include <intrin.h>
@@ -16,28 +18,22 @@ namespace
 	// KUSER_SHARED_DATA — fixed kernel VA on all x64 Windows
 	constexpr std::uintptr_t KUSER_SHARED_DATA_VA = 0xFFFFF78000000000ULL;
 
-	// offset of DbgSecureBoot (UCHAR) inside KUSER_SHARED_DATA
-	constexpr std::size_t SECUREBOOT_OFFSET = 0x0264;
-
-	// SharedDataFlags offset — bit 8 is DbgSecureBootEnabled
-	constexpr std::size_t SHARED_DATA_FLAGS_OFFSET = 0x02EC;
-	constexpr std::uint32_t SECUREBOOT_FLAG_BIT = (1u << 8);
+	// SharedDataFlags offset — bit 7 is DbgSecureBootEnabled
+	constexpr std::size_t SHARED_DATA_FLAGS_OFFSET = 0x02F0;
+	constexpr std::uint32_t SECUREBOOT_FLAG_BIT = (1u << 7);
 
 	volatile long g_hooked = 0;
 }
 
 void spoof::secureboot::init(const boot_info&) noexcept
 {
-	// nothing to do at boot — hook is lazy
 }
 
 bool spoof::secureboot::hook() noexcept
 {
-	// one-shot — only hook once
 	if (_InterlockedCompareExchange(&g_hooked, 1, 0) != 0)
 		return true;
 
-	// resolve GPA of KUSER_SHARED_DATA via current guest CR3
 	const auto guest_cr3 = arch::guest_cr3();
 	const auto gpa = mem::guest::translate_va(guest_cr3, KUSER_SHARED_DATA_VA);
 	if (!gpa)
@@ -48,7 +44,6 @@ bool spoof::secureboot::hook() noexcept
 
 	const auto page_gpa = gpa & ~page_mask;
 
-	// allocate shadow page
 	void* shadow = mem::page::alloc();
 	if (!shadow)
 	{
@@ -56,27 +51,39 @@ bool spoof::secureboot::hook() noexcept
 		return false;
 	}
 
-	// copy original page content
 	auto* src = mem::map_phys<const void*>(page_gpa);
 	memcpy(shadow, src, page_size);
 
-	// patch DbgSecureBoot byte to 1
 	auto* shadow_bytes = static_cast<std::uint8_t*>(shadow);
-	const std::size_t secureboot_off_in_page = SECUREBOOT_OFFSET + (gpa - page_gpa);
-	shadow_bytes[secureboot_off_in_page] = 1;
-
-	// set DbgSecureBootEnabled flag in SharedDataFlags
-	const std::size_t flags_off_in_page = SHARED_DATA_FLAGS_OFFSET + (gpa - page_gpa);
-	auto* flags_ptr = reinterpret_cast<std::uint32_t*>(shadow_bytes + flags_off_in_page);
+	auto* flags_ptr = reinterpret_cast<std::uint32_t*>(shadow_bytes + SHARED_DATA_FLAGS_OFFSET);
 	*flags_ptr |= SECUREBOOT_FLAG_BIT;
 
-	// install SLAT hook — reads from this page return our shadow
 	const phys_addr shadow_hpa = mem::phys_for_map(shadow);
-	if (!slat::hook::add(page_gpa, shadow_hpa))
+
+	// rewrite PTE in both SLAT cr3s to point at shadow with full rwx
+	// this makes ALL accesses (read/write/exec) see the patched page
+	auto* pte_hv = slat::cr3::find_split_leaf(slat::cr3::hyperv, page_gpa);
+	if (!pte_hv)
 	{
 		_InterlockedExchange(&g_hooked, 0);
 		return false;
 	}
+
+	pte_hv->page_frame_number = shadow_hpa >> page_shift;
+	arch::slat_set_perm(*pte_hv, page_perm::rwx);
+
+	// shadow cr3 too if it exists
+	if (slat::cr3::shadow.flags)
+	{
+		auto* pte_sh = slat::cr3::find_split_leaf(slat::cr3::shadow, page_gpa);
+		if (pte_sh)
+		{
+			pte_sh->page_frame_number = shadow_hpa >> page_shift;
+			arch::slat_set_perm(*pte_sh, page_perm::rwx);
+		}
+	}
+
+	slat::cache::flush_all();
 
 	return true;
 }
