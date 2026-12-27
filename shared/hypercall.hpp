@@ -7,7 +7,8 @@ namespace hc
 	inline constexpr std::uint32_t discovery_leaf    = 0x4F4E5855;
 	inline constexpr std::uint32_t discovery_subleaf = 0xDE7EC7;
 
-	// dynamic key set at hypervisor init, consumed once then zeroed
+	// hypervisor side: set by vmexit::init at boot
+	// cheat side: set by hc::discover_key() via CPUID discovery leaf (separate binary, separate copy)
 	inline std::uint64_t allowed_key = 0;
 
 	enum class type : std::uint64_t
