@@ -232,7 +232,7 @@ namespace
 		for (int i = 0; i < 38; ++i)
 			g_fake_brand[i] = enc[i] ^ 0x37;
 		// pad to 48 with spaces
-		for (std::size_t i = sizeof(base) - 1; i < 48; ++i)
+		for (std::size_t i = 38; i < 48; ++i)
 			g_fake_brand[i] = ' ';
 		// insert random 4-digit model
 		g_fake_brand[30] = '0' + static_cast<char>(xorshift64() % 10);

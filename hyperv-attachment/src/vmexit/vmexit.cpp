@@ -31,8 +31,6 @@ namespace
 	inline constexpr std::int64_t TSC_TOTAL_DRIFT_MAX = 50'000'000; // ~15ms at 3.4GHz — beyond this, stop compensating
 	inline constexpr std::int64_t EMA_SHIFT           = 3;      // EMA weight = 1/8 new, 7/8 old
 
-	std::int64_t ema_exit_cost  = 2000; // initial estimate
-	std::int64_t total_drift    = 0;
 
 #if defined(ARCH_INTEL)
 	inline constexpr std::uint64_t VMCS_TSC_OFFSET_FULL = 0x2010;
@@ -70,17 +68,19 @@ namespace
 	{
 		if (raw_cost <= 0) return;
 
+		auto& cpu = vcpu::curr();
+
 		// update EMA: new = old + (sample - old) >> shift
-		ema_exit_cost += (raw_cost - ema_exit_cost) >> EMA_SHIFT;
+		cpu.tsc_ema_exit_cost += (raw_cost - cpu.tsc_ema_exit_cost) >> EMA_SHIFT;
 
 		// clamp to per-exit cap
-		std::int64_t adj = ema_exit_cost;
+		std::int64_t adj = cpu.tsc_ema_exit_cost;
 		if (adj > TSC_EXIT_CAP) adj = TSC_EXIT_CAP;
 
 		// check total drift limit
-		if (total_drift + adj > TSC_TOTAL_DRIFT_MAX) return;
+		if (cpu.tsc_total_drift + adj > TSC_TOTAL_DRIFT_MAX) return;
 
-		total_drift += adj;
+		cpu.tsc_total_drift += adj;
 		write_tsc_offset(read_tsc_offset() - adj);
 	}
 
