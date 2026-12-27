@@ -41,4 +41,8 @@ struct vcpu
 	}
 
 	cstd::atomic<bool> flush_needed{};
+
+	// per-vCPU TSC compensation state — no cross-core races
+	std::int64_t tsc_ema_exit_cost = 2000;
+	std::int64_t tsc_total_drift   = 0;
 };

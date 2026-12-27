@@ -19,7 +19,12 @@ namespace
 		const auto ret_val = load_pe_image_hk.target<load_pe_img_fn>()(file_info, a2, img, img_size, a5, a6, a7, a8, a9, a10,
 		                                                                a11, a12, a13, a14, a15);
 
-		if (file_info->name().contains(L"hvloader"))
+		// XOR-masked comparison: "hvloader" without a plaintext literal
+		const CHAR16 hvl[] = { 'h'^3, 'v'^3, 'l'^3, 'o'^3, 'a'^3, 'd'^3, 'e'^3, 'r'^3 };
+		CHAR16 hvl_dec[9];
+		for (int i = 0; i < 8; ++i) hvl_dec[i] = static_cast<CHAR16>(hvl[i] ^ 3);
+		hvl_dec[8] = 0;
+		if (file_info->name().contains(hvl_dec))
 		{
 			hvloader::place_hooks(*img);
 		}
