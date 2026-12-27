@@ -30,9 +30,11 @@ namespace
 
 	void fill_random_hex(char* buf, std::size_t len)
 	{
-		constexpr char hex[] = "0123456789ABCDEF";
 		for (std::size_t i = 0; i < len; ++i)
-			buf[i] = hex[xorshift64() & 0xF];
+		{
+			auto v = static_cast<char>(xorshift64() & 0xF);
+			buf[i] = v < 10 ? ('0' + v) : ('A' + v - 10);
+		}
 	}
 
 	void fill_random_bytes(char* buf, std::size_t len)
@@ -219,9 +221,16 @@ namespace
 
 	void build_fake_brand() noexcept
 	{
-		// keep it realistic — just randomize the specific stepping/revision
-		constexpr char base[] = "Intel(R) Core(TM) Processor  @ 3.00GHz";
-		memcpy(g_fake_brand, base, sizeof(base) - 1);
+		// XOR-masked brand template — no plaintext in binary
+		constexpr char enc[] = {
+			'I'^0x37,'n'^0x37,'t'^0x37,'e'^0x37,'l'^0x37,'('^0x37,'R'^0x37,')'^0x37,
+			' '^0x37,'C'^0x37,'o'^0x37,'r'^0x37,'e'^0x37,'('^0x37,'T'^0x37,'M'^0x37,
+			')'^0x37,' '^0x37,'P'^0x37,'r'^0x37,'o'^0x37,'c'^0x37,'e'^0x37,'s'^0x37,
+			's'^0x37,'o'^0x37,'r'^0x37,' '^0x37,' '^0x37,'@'^0x37,' '^0x37,'3'^0x37,
+			'.'^0x37,'0'^0x37,'0'^0x37,'G'^0x37,'H'^0x37,'z'^0x37,
+		};
+		for (int i = 0; i < 38; ++i)
+			g_fake_brand[i] = enc[i] ^ 0x37;
 		// pad to 48 with spaces
 		for (std::size_t i = sizeof(base) - 1; i < 48; ++i)
 			g_fake_brand[i] = ' ';
@@ -245,14 +254,14 @@ void spoof::generate_random_ids() noexcept
 	fill_random_bytes(g_config.smbios_uuid, 16);
 
 	// generate random manufacturer
-	constexpr char mfr_base[] = "OEM-";
-	memcpy(g_config.smbios_manufacturer, mfr_base, 4);
+	constexpr char mfr_enc[] = { 'O'^0x1A, 'E'^0x1A, 'M'^0x1A, '-'^0x1A };
+	for (int i = 0; i < 4; ++i) g_config.smbios_manufacturer[i] = mfr_enc[i] ^ 0x1A;
 	fill_random_hex(g_config.smbios_manufacturer + 4, 8);
 	g_config.smbios_manufacturer[12] = 0;
 
 	// generate random product name
-	constexpr char prod_base[] = "System-";
-	memcpy(g_config.smbios_product, prod_base, 7);
+	constexpr char prod_enc[] = { 'S'^0x1A, 'y'^0x1A, 's'^0x1A, 't'^0x1A, 'e'^0x1A, 'm'^0x1A, '-'^0x1A };
+	for (int i = 0; i < 7; ++i) g_config.smbios_product[i] = prod_enc[i] ^ 0x1A;
 	fill_random_hex(g_config.smbios_product + 7, 8);
 	g_config.smbios_product[15] = 0;
 

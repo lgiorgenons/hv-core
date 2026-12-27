@@ -20,10 +20,19 @@ namespace
 	// single-read flag — discovery leaf responds exactly once (atomic for multi-vCPU safety)
 	volatile long key_consumed = 0;
 
-	// ---- TSC compensation ------------------------------------------------
-	// every VM-exit adds ~1000-5000 cycles visible via rdtsc.
-	// anti-cheats measure this with rdtsc-cpuid-rdtsc.
-	// we subtract exit cost from TSC_OFFSET so the guest never sees the gap.
+	// ---- TSC adaptive compensation --------------------------------------
+	// anti-cheats measure VM-exit overhead via rdtsc-cpuid-rdtsc.
+	// naive subtraction drifts forever. instead:
+	//   - EMA smooths per-exit cost so spikes don't cause visible jitter
+	//   - hard cap prevents runaway drift vs hardware timers (HPET, APIC)
+	//   - total drift limit halts compensation when cumulative offset is too large
+
+	inline constexpr std::int64_t TSC_EXIT_CAP       = 5000;   // max cycles to hide per exit
+	inline constexpr std::int64_t TSC_TOTAL_DRIFT_MAX = 50'000'000; // ~15ms at 3.4GHz — beyond this, stop compensating
+	inline constexpr std::int64_t EMA_SHIFT           = 3;      // EMA weight = 1/8 new, 7/8 old
+
+	std::int64_t ema_exit_cost  = 2000; // initial estimate
+	std::int64_t total_drift    = 0;
 
 #if defined(ARCH_INTEL)
 	inline constexpr std::uint64_t VMCS_TSC_OFFSET_FULL = 0x2010;
@@ -56,6 +65,24 @@ namespace
 			reinterpret_cast<std::uint8_t*>(&cb->control) + VMCB_TSC_OFFSET_OFF) = val;
 	}
 #endif
+
+	void compensate_tsc(std::int64_t raw_cost)
+	{
+		if (raw_cost <= 0) return;
+
+		// update EMA: new = old + (sample - old) >> shift
+		ema_exit_cost += (raw_cost - ema_exit_cost) >> EMA_SHIFT;
+
+		// clamp to per-exit cap
+		std::int64_t adj = ema_exit_cost;
+		if (adj > TSC_EXIT_CAP) adj = TSC_EXIT_CAP;
+
+		// check total drift limit
+		if (total_drift + adj > TSC_TOTAL_DRIFT_MAX) return;
+
+		total_drift += adj;
+		write_tsc_offset(read_tsc_offset() - adj);
+	}
 
 	// ---- CPUID leaf hiding -----------------------------------------------
 	// clears hypervisor-present bit and zeroes the hypervisor vendor range
@@ -202,10 +229,9 @@ std::uint64_t vmexit::detour(const std::uint64_t a1, const std::uint64_t a2,
 	if (handle_vmexit(regs, requested_leaf, a1, a2))
 		arch::set_guest_regs(a1, a2, regs);
 
-	// subtract this exit's cost from TSC_OFFSET
+	// adaptive TSC compensation
 	const std::uint64_t exit_tsc = __rdtsc();
-	const std::int64_t exit_cost = static_cast<std::int64_t>(exit_tsc - entry_tsc);
-	write_tsc_offset(read_tsc_offset() - exit_cost);
+	compensate_tsc(static_cast<std::int64_t>(exit_tsc - entry_tsc));
 
 	return ret;
 }
